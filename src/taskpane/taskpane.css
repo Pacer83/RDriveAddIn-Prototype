@@ -2,7 +2,7 @@
  * Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
  * See LICENSE in the project root for license information.
  */
-/* test*/
+
  html,
  body {
      width: 100%;
@@ -78,25 +78,141 @@
 b {
     font-weight: bold;
 }
-#folderTree {
-    font-family: Arial, sans-serif;
+/* ===== PDF drop zone ===== */
+#compose-panel {
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 13px;
+    padding: 12px;
+}
+
+#compose-panel h3 {
+    margin: 0 0 8px;
+}
+
+#drop-zone {
+    border: 2px dashed #8a8886;
+    border-radius: 6px;
+    padding: 20px 10px;
+    text-align: center;
+    color: #605e5c;
+    background: #faf9f8;
+    cursor: pointer;
+    transition: background-color 0.15s, border-color 0.15s;
+}
+
+#drop-zone:focus {
+    outline: 2px solid #0078d4;
+    outline-offset: 2px;
+}
+
+#drop-zone.drop-zone--active {
+    border-color: #0078d4;
+    background: #deecf9;
+    color: #004578;
+}
+
+.drop-zone__icon {
+    font-size: 28px;
+    line-height: 1;
+    margin-bottom: 6px;
+}
+
+.drop-zone__text {
+    font-weight: 600;
+}
+
+.drop-zone__hint {
+    margin-top: 4px;
+    font-size: 12px;
+}
+
+#file-list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+}
+
+#file-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 4px;
+    border-bottom: 1px solid #edebe9;
+}
+
+.file__info {
+    flex: 1;
+    min-width: 0;
+}
+
+.file__name {
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.file__path {
+    font-size: 11px;
+    color: #605e5c;
+    word-break: break-all;
+}
+
+.file__path--missing {
+    font-style: italic;
+}
+
+.file__badge {
+    font-size: 11px;
+    color: #107c10;
+    white-space: nowrap;
+}
+
+.file__remove {
+    border: none;
+    background: none;
+    color: #a4262c;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 4px;
+}
+
+.actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.btn {
+    padding: 6px 14px;
+    border: 1px solid #8a8886;
+    border-radius: 3px;
+    background: #fff;
+    cursor: pointer;
     font-size: 13px;
 }
 
-#folderTree ul {
-    list-style: none;
-    padding-left: 20px;
+.btn--primary {
+    background: #0078d4;
+    border-color: #0078d4;
+    color: #fff;
 }
 
-#folderTree li {
-    margin: 6px 0;
+.btn:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
-#folderTree summary {
-    cursor: pointer;
-    padding: 3px;
+#status {
+    margin-top: 8px;
+    font-size: 12px;
+    min-height: 1em;
 }
 
-#folderTree summary:hover {
-    background-color: #e8eef7;
+#status.status--error {
+    color: #a4262c;
 }
+
+#status.status--ok {
+    color: #107c10;
+}
+

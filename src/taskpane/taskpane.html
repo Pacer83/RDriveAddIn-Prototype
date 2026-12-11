@@ -1,5 +1,4 @@
 <!-- Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License. -->
-<!-- This file shows how to design a first-run page that provides a welcome screen to the user about the features of the add-in. -->
 
 <!DOCTYPE html>
 <html>
@@ -8,7 +7,7 @@
     <meta charset="UTF-8" />
     <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Contoso Task Pane Add-in</title>
+    <title>R Drive Add-in</title>
 
     <!-- Office JavaScript API -->
     <script type="text/javascript" src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
@@ -20,48 +19,30 @@
     <link href="taskpane.css" rel="stylesheet" type="text/css" />
 </head>
 
-<body class="ms-font-m ms-welcome ms-Fabric">
-<div id="folderTree">
-    <h3>R: Drive Folders</h3>
-<div id="folder-list"></div>
-    <ul>
-        <li>
-            <details open>
-                <summary>Clients</summary>
-                <ul>
-                    <li>
-                        <details>
-                            <summary>12345 - Smith</summary>
-                            <ul>
-                                <li>Correspondence</li>
-                                <li>Documents</li>
-                                <li>Invoices</li>
-                            </ul>
-                        </details>
-                    </li>
-                    <li>
-                        <details>
-                            <summary>12346 - Jones</summary>
-                            <ul>
-                                <li>Correspondence</li>
-                                <li>Documents</li>
-                            </ul>
-                        </details>
-                    </li>
-                </ul>
-            </details>
-        </li>
-        <li>
-            <details>
-                <summary>Other</summary>
-                <ul>
-                    <li>General</li>
-                    <li>Administration</li>
-                </ul>
-            </details>
-        </li>
-    </ul>
-</div>
+<body class="ms-font-m ms-Fabric">
+
+<!-- ===== PDF drop zone (shown in the Compose New Message window) ===== -->
+<section id="compose-panel" hidden>
+    <h3>PDF attachments</h3>
+
+    <div id="drop-zone" tabindex="0" role="button"
+         aria-label="Drop PDF files here, or press Enter to browse">
+        <div class="drop-zone__icon" aria-hidden="true">&#128196;</div>
+        <div class="drop-zone__text">Drag PDF files here</div>
+        <div class="drop-zone__hint">or <a href="#" id="browse-link">browse</a></div>
+        <input type="file" id="file-input" accept=".pdf,application/pdf" multiple hidden />
+    </div>
+
+    <ul id="file-list" aria-live="polite"></ul>
+
+    <div class="actions">
+        <button id="generate-btn" class="btn btn--primary" disabled>Generate</button>
+        <button id="clear-btn" class="btn" disabled>Clear</button>
+    </div>
+
+    <div id="status" role="status" aria-live="polite"></div>
+</section>
+
 </body>
 
 </html>
