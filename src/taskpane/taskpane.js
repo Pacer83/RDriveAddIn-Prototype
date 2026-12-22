@@ -165,6 +165,10 @@ function initComposePanel() {
 
   // --- 3. Fallback: click / Enter to browse ---
   const openPicker = (e) => {
+    // The file input sits inside the drop zone, so its own click bubbles up to
+    // here. Let that click through untouched: cancelling it would stop the
+    // file picker from opening.
+    if (e && e.target === fileInput) return;
     if (e) e.preventDefault();
     fileInput.click();
   };
@@ -450,6 +454,10 @@ async function generate() {
     setStatus("Attaching " + (i + 1) + " of " + toAttach.length + ": " + f.name + "…");
     try {
       const base64 = await blobToBase64(f.blob);
+      console.log("Attaching " + f.name + ": " + (f.blob ? f.blob.size : "no") + " bytes, " + base64.length + " base64 chars");
+      if (!base64) {
+        throw new Error("the file came through empty (0 bytes). Try adding it with \"browse\" instead of dragging");
+      }
       await officeAsync((cb) => item.addFileAttachmentFromBase64Async(base64, f.name, { isInline: false }, cb));
       f.attached = true;
       attachedNow.push(f);
@@ -712,7 +720,16 @@ function officeAsync(call) {
       if (result.status === Office.AsyncResultStatus.Succeeded) {
         resolve(result.value);
       } else {
-        reject(result.error || new Error("Office call failed"));
+        // Include Outlook's diagnostics in the message: "The Exchange server
+        // returned an error" alone doesn't say what went wrong.
+        const err = result.error || new Error("Office call failed");
+        let message = err.message || String(err);
+        if (err.code) message += " [code " + err.code + "]";
+        if (result.diagnostics) message += " [diagnostics: " + JSON.stringify(result.diagnostics) + "]";
+        console.error("Office call failed", err, result.diagnostics);
+        const wrapped = new Error(message);
+        wrapped.code = err.code;
+        reject(wrapped);
       }
     });
   });
@@ -724,7 +741,9 @@ function blobToBase64(blob) {
     const reader = new FileReader();
     reader.onload = () => {
       const s = String(reader.result);
-      resolve(s.substring(s.indexOf(",") + 1));
+      const comma = s.indexOf(",");
+      // An empty file gives "data:" with no comma: return "" rather than junk.
+      resolve(comma >= 0 ? s.substring(comma + 1) : "");
     };
     reader.onerror = () => reject(reader.error || new Error("Could not read file"));
     reader.readAsDataURL(blob);
