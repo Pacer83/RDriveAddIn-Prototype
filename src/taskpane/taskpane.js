@@ -2,12 +2,14 @@
  * R Drive Add-in task pane.
  *
  * In the Compose New Message window this pane shows a drop zone for PDF files.
- * Dropped files are listed by name, their full paths are looked up through the
- * local RDriveHelper, and "Generate" attaches them to the message and writes
- * message text built from their file names.
+ * "Generate" attaches the dropped PDFs, writes message text built from their
+ * file names, and fills in To/Cc from the client's last invoice email (looked
+ * up by the local RDriveHelper).
+ * "Save and Send" hands the finished message to RDriveHelper, which saves a
+ * copy in R:\{client}\100\INVOICES {year} and sends it through Microsoft Graph.
  */
 
-/* global document, Office, FileReader, console, fetch, setTimeout, clearTimeout */
+/* global document, Office, FileReader, console, fetch, setTimeout, clearTimeout, crypto */
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -18,10 +20,16 @@ const HELPER_URL = "http://localhost:5000";
 
 /**
  * Ask RDriveHelper for each dropped file's full path (see resolveFilePath below).
- * If the helper isn't running or has no /resolve endpoint yet, the file simply
- * shows "Path not available" and everything else still works.
+ * Turned off: Save and Send takes the attachments from the message itself, so
+ * the paths aren't needed, and the helper has no /resolve endpoint.
  */
-const RESOLVE_PATHS_WITH_HELPER = true;
+const RESOLVE_PATHS_WITH_HELPER = false;
+
+/**
+ * Invoice PDF names look like "20260331 MBM 1794-104 648904.pdf":
+ * date (yyyymmdd), "MBM", client-matter, invoice number.
+ */
+const FILE_NAME_PATTERN = /^(\d{4})(\d{2})(\d{2})\s+MBM\s+(\d+)-(\d+)\s+(\d+)$/i;
 
 // ---------------------------------------------------------------------------
 // State
@@ -43,6 +51,16 @@ const RESOLVE_PATHS_WITH_HELPER = true;
 const droppedFiles = [];
 
 let isCompose = false;
+
+/** True while Save and Send is running, and for good once the email is sent. */
+let isSending = false;
+let isSent = false;
+
+/**
+ * One ID per message. If "Save and Send" is retried (e.g. after a network
+ * hiccup), the helper recognizes the ID and won't send the email twice.
+ */
+const requestId = newRequestId();
 
 // ---------------------------------------------------------------------------
 // Start-up
@@ -170,6 +188,7 @@ function initComposePanel() {
 
   document.getElementById("generate-btn").addEventListener("click", generate);
   document.getElementById("clear-btn").addEventListener("click", clearFiles);
+  document.getElementById("send-btn").addEventListener("click", saveAndSend);
 }
 
 function setDropZoneActive(active) {
@@ -255,19 +274,21 @@ function renderFileList() {
     name.textContent = f.name;
     info.appendChild(name);
 
-    const path = document.createElement("div");
-    path.className = "file__path";
-    if (f.pathState === "found") {
-      path.textContent = f.path;
-      path.title = f.path;
-    } else if (f.pathState === "pending") {
-      path.textContent = "Looking up path…";
-      path.classList.add("file__path--missing");
-    } else {
-      path.textContent = "Path not available";
-      path.classList.add("file__path--missing");
+    if (RESOLVE_PATHS_WITH_HELPER) {
+      const path = document.createElement("div");
+      path.className = "file__path";
+      if (f.pathState === "found") {
+        path.textContent = f.path;
+        path.title = f.path;
+      } else if (f.pathState === "pending") {
+        path.textContent = "Looking up path…";
+        path.classList.add("file__path--missing");
+      } else {
+        path.textContent = "Path not available";
+        path.classList.add("file__path--missing");
+      }
+      info.appendChild(path);
     }
-    info.appendChild(path);
     li.appendChild(info);
 
     if (f.attached) {
@@ -289,8 +310,11 @@ function renderFileList() {
   });
 
   const pending = droppedFiles.filter((f) => !f.attached).length;
-  document.getElementById("generate-btn").disabled = pending === 0;
-  document.getElementById("clear-btn").disabled = droppedFiles.length === 0;
+  const anyAttached = droppedFiles.some((f) => f.attached);
+  const locked = isSending || isSent;
+  document.getElementById("generate-btn").disabled = locked || pending === 0;
+  document.getElementById("clear-btn").disabled = locked || droppedFiles.length === 0;
+  document.getElementById("send-btn").disabled = locked || !anyAttached;
 }
 
 function setStatus(text, kind) {
@@ -343,20 +367,39 @@ async function resolveFilePath(entry) {
 // ---------------------------------------------------------------------------
 
 /**
- * Pulls the parameters out of a PDF file name.
- *
- * PLACEHOLDER: this assumes names like "12345 - Smith - Invoice.pdf".
- * Change it to match your real naming convention.
+ * Pulls the parameters out of an invoice PDF name such as
+ * "20260331 MBM 1794-104 648904.pdf".
+ * Returns { valid: false, raw } if the name doesn't follow the convention.
  */
 function parseFileName(fileName) {
-  const base = fileName.replace(/\.pdf$/i, "");
-  const parts = base.split(/\s+-\s+/);
+  const base = String(fileName || "")
+    .replace(/\.pdf$/i, "")
+    .trim();
+  const m = FILE_NAME_PATTERN.exec(base);
+  if (!m) {
+    return { valid: false, raw: base };
+  }
   return {
-    clientNumber: parts[0] || "",
-    clientName: parts[1] || "",
-    documentType: parts.slice(2).join(" - ") || base,
+    valid: true,
+    year: m[1],
+    month: m[2],
+    day: m[3],
+    date: m[1] + "-" + m[2] + "-" + m[3],
+    clientNumber: m[4],
+    matterNumber: m[5],
+    invoiceNumber: m[6],
     raw: base,
   };
+}
+
+/**
+ * Client number and year used for the R: folder: always taken from the
+ * FIRST dropped PDF. Returns null if that name doesn't follow the convention.
+ */
+function getMessageInfo() {
+  if (!droppedFiles.length) return null;
+  const p = parseFileName(droppedFiles[0].name);
+  return p.valid ? p : null;
 }
 
 /**
@@ -367,8 +410,8 @@ function buildMessageHtml(files) {
   const items = files
     .map((f) => {
       const p = parseFileName(f.name);
-      const label = p.clientName
-        ? p.documentType + " for " + p.clientName + (p.clientNumber ? " (" + p.clientNumber + ")" : "")
+      const label = p.valid
+        ? "Invoice " + p.invoiceNumber + " (" + p.clientNumber + "-" + p.matterNumber + ", dated " + p.date + ")"
         : p.raw;
       return "<li>" + escapeHtml(label) + "</li>";
     })
@@ -429,15 +472,233 @@ async function generate() {
     }
   }
 
+  // Fill in To/Cc from the client's last invoice email.
+  let recipientNote = "";
+  if (attachedNow.length) {
+    try {
+      setStatus("Looking up the client's recipients…");
+      recipientNote = await fillRecipientsFromLastEmail();
+    } catch (error) {
+      failed.push("recipients (" + (error.message || error) + ")");
+    }
+  }
+
   renderFileList();
   if (failed.length) {
     setStatus("Some steps failed: " + failed.join("; "), "error");
   } else {
     setStatus(
-      "Attached " + attachedNow.length + " file" + (attachedNow.length === 1 ? "" : "s") + " and added the message text.",
+      "Attached " +
+        attachedNow.length +
+        " file" +
+        (attachedNow.length === 1 ? "" : "s") +
+        " and added the message text." +
+        (recipientNote ? " " + recipientNote : ""),
       "ok"
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Recipients from the client's last invoice email
+// ---------------------------------------------------------------------------
+
+/**
+ * Asks RDriveHelper for the To/Cc of the most recent email in
+ * R:\{client}\100\INVOICES {year} and puts them on this message.
+ * Lines the user has already filled in are left alone.
+ * @returns {Promise<string>} a short note for the status line
+ */
+async function fillRecipientsFromLastEmail() {
+  const info = getMessageInfo();
+  if (!info) {
+    return "The first PDF's name doesn't follow the usual format, so recipients weren't filled in.";
+  }
+
+  const others = droppedFiles.map((f) => parseFileName(f.name)).filter((p) => p.valid && p.clientNumber !== info.clientNumber);
+  const mixedNote = others.length ? " Note: some PDFs are for a different client than the first one." : "";
+
+  const response = await fetchFromHelper(
+    "/recipients?client=" + encodeURIComponent(info.clientNumber) + "&year=" + encodeURIComponent(info.year)
+  );
+  const data = await readJson(response);
+  if (!response.ok) {
+    throw new Error(data.error || "the helper returned " + response.status);
+  }
+  if (!data.found) {
+    return "No earlier invoice email was found for client " + info.clientNumber + ", so please add the recipients." + mixedNote;
+  }
+
+  const item = Office.context.mailbox.item;
+  const toEmails = (data.to || []).map((r) => ({ displayName: r.name || r.address, emailAddress: r.address }));
+  const ccEmails = (data.cc || []).map((r) => ({ displayName: r.name || r.address, emailAddress: r.address }));
+
+  const [currentTo, currentCc] = await Promise.all([
+    officeAsync((cb) => item.to.getAsync(cb)),
+    officeAsync((cb) => item.cc.getAsync(cb)),
+  ]);
+
+  if (toEmails.length && currentTo.length === 0) {
+    await officeAsync((cb) => item.to.setAsync(toEmails, cb));
+  }
+  if (ccEmails.length && currentCc.length === 0) {
+    await officeAsync((cb) => item.cc.setAsync(ccEmails, cb));
+  }
+
+  return "Recipients were copied from the email sent " + data.sentOn + "." + mixedNote;
+}
+
+// ---------------------------------------------------------------------------
+// Save and Send
+// ---------------------------------------------------------------------------
+
+/**
+ * Collects the message as it is now (including the user's edits) and hands it
+ * to RDriveHelper, which saves a copy to the R: drive and sends it through
+ * Microsoft Graph. On success the draft is closed and discarded, so it can't
+ * be sent a second time from Outlook.
+ */
+async function saveAndSend() {
+  if (isSending || isSent) return;
+
+  const info = getMessageInfo();
+  if (!info) {
+    setStatus(
+      "The first PDF must be named like \"20260331 MBM 1794-104 648904.pdf\" so the email can be saved in the right folder.",
+      "error"
+    );
+    return;
+  }
+  if (!Office.context.requirements.isSetSupported("Mailbox", "1.8")) {
+    setStatus("This version of Outlook can't share attachments with the add-in (needs Mailbox 1.8).", "error");
+    return;
+  }
+
+  isSending = true;
+  renderFileList();
+
+  const item = Office.context.mailbox.item;
+
+  try {
+    // --- 1. Collect the message ---
+    setStatus("Collecting the message…");
+    const [to, cc, bcc, subject, bodyHtml, attachmentList] = await Promise.all([
+      officeAsync((cb) => item.to.getAsync(cb)),
+      officeAsync((cb) => item.cc.getAsync(cb)),
+      officeAsync((cb) => item.bcc.getAsync(cb)),
+      officeAsync((cb) => item.subject.getAsync(cb)),
+      officeAsync((cb) => item.body.getAsync(Office.CoercionType.Html, cb)),
+      officeAsync((cb) => item.getAttachmentsAsync(cb)),
+    ]);
+
+    if (!to.length) {
+      throw new Error("Add at least one recipient in the To line.");
+    }
+    if (!String(subject || "").trim()) {
+      throw new Error("Add a subject before sending.");
+    }
+
+    const attachments = [];
+    for (let i = 0; i < attachmentList.length; i++) {
+      const a = attachmentList[i];
+      setStatus("Reading attachment " + (i + 1) + " of " + attachmentList.length + "…");
+      if (a.attachmentType !== Office.MailboxEnums.AttachmentType.File) {
+        throw new Error(
+          "\"" + a.name + "\" is a cloud or Outlook-item attachment, which Save and Send can't include. Attach it as a file instead."
+        );
+      }
+      const content = await officeAsync((cb) => item.getAttachmentContentAsync(a.id, cb));
+      if (content.format !== Office.MailboxEnums.AttachmentContentFormat.Base64) {
+        throw new Error("\"" + a.name + "\" couldn't be read.");
+      }
+      attachments.push({ name: a.name, base64: content.content, isInline: !!a.isInline });
+    }
+
+    const toPerson = (r) => ({ name: r.displayName || "", address: r.emailAddress });
+
+    // --- 2. Hand it to the helper ---
+    setStatus("Saving and sending…");
+    const response = await fetchFromHelper("/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requestId,
+        client: info.clientNumber,
+        year: info.year,
+        from: Office.context.mailbox.userProfile.emailAddress,
+        to: to.map(toPerson),
+        cc: cc.map(toPerson),
+        bcc: bcc.map(toPerson),
+        subject,
+        bodyHtml,
+        attachments,
+      }),
+    });
+    const data = await readJson(response);
+
+    if (!response.ok) {
+      if (response.status === 409) {
+        // Already sent on an earlier attempt.
+        isSent = true;
+      }
+      throw new Error(data.error || "the helper returned " + response.status);
+    }
+
+    // --- 3. Sent ---
+    isSent = true;
+
+    if (data.warning) {
+      // Sent, but the copy couldn't be saved to R:. Leave the window open so
+      // the user sees this, and make clear it must not be sent again.
+      setStatus(data.warning + " Close this window WITHOUT sending it again.", "error");
+      return;
+    }
+
+    setStatus("Sent, and saved to " + data.savedTo, "ok");
+
+    if (Office.context.requirements.isSetSupported("Mailbox", "1.14")) {
+      await officeAsync((cb) => item.closeAsync({ discardItem: true }, cb));
+    } else {
+      setStatus("Sent, and saved to " + data.savedTo + ". Close this window without sending it again.", "ok");
+    }
+  } catch (error) {
+    console.error("Save and Send failed", error);
+    setStatus(
+      (isSent ? "" : "Not sent: ") + (error.message || error),
+      "error"
+    );
+  } finally {
+    isSending = false;
+    renderFileList();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Talking to RDriveHelper
+// ---------------------------------------------------------------------------
+
+async function fetchFromHelper(path, options) {
+  try {
+    return await fetch(HELPER_URL + path, options);
+  } catch (error) {
+    throw new Error("couldn't reach R Drive Helper. Make sure it's running, then try again");
+  }
+}
+
+/** Reads a JSON response body, or {} if there isn't one. */
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch (error) {
+    return {};
+  }
+}
+
+function newRequestId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) + "-" + Math.random().toString(36).slice(2);
 }
 
 // ---------------------------------------------------------------------------
